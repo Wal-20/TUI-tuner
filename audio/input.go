@@ -1,6 +1,7 @@
 package audio
 
 import (
+	"cmp"
 	"encoding/binary"
 	"math"
 
@@ -30,16 +31,6 @@ type Reading struct {
 // Listen opens the default capture device and emits a Reading per block. The
 // returned func stops the device and closes the channel.
 func Listen() (<-chan Reading, func(), error) {
-	ctx, err := malgo.InitContext(nil, malgo.ContextConfig{}, func(string) {})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	free := func() {
-		_ = ctx.Uninit()
-		ctx.Free()
-	}
-
 	deviceConfig := malgo.DefaultDeviceConfig(malgo.Capture)
 	deviceConfig.Capture.Format = malgo.FormatS16
 	deviceConfig.Capture.Channels = 1
@@ -74,9 +65,8 @@ func Listen() (<-chan Reading, func(), error) {
 		}
 	}
 
-	device, err := malgo.InitDevice(ctx.Context, deviceConfig, malgo.DeviceCallbacks{Data: onSamples})
+	device, free, err := openDevice(deviceConfig, malgo.DeviceCallbacks{Data: onSamples})
 	if err != nil {
-		free()
 		return nil, nil, err
 	}
 
@@ -107,6 +97,38 @@ func Listen() (<-chan Reading, func(), error) {
 	}
 
 	return readings, stop, nil
+}
+
+// openDevice tries miniaudio's default backend order first, then ALSA. The
+// PulseAudio backend fails on sources whose native format miniaudio can't read
+// (e.g. S24_32 under PipeWire): it pins the stream to that format instead of
+// converting, while ALSA (via pipewire-alsa/pulse) converts for us.
+func openDevice(config malgo.DeviceConfig, callbacks malgo.DeviceCallbacks) (*malgo.Device, func(), error) {
+	var firstErr error
+
+	for _, backends := range [][]malgo.Backend{nil, {malgo.BackendAlsa}} {
+		ctx, err := malgo.InitContext(backends, malgo.ContextConfig{}, func(string) {})
+		if err != nil {
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+
+		free := func() {
+			_ = ctx.Uninit()
+			ctx.Free()
+		}
+
+		device, err := malgo.InitDevice(ctx.Context, config, callbacks)
+		if err != nil {
+			free()
+			firstErr = cmp.Or(firstErr, err)
+			continue
+		}
+
+		return device, free, nil
+	}
+
+	return nil, nil, firstErr
 }
 
 // highPassFilter runs `poles` passes of a one-pole high-pass over the PCM buffer.

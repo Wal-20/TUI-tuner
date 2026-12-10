@@ -9,6 +9,7 @@ import (
 
 type tuningSelectModel struct {
 	tuningList list.Model
+	err        error // why the last attempt to open the mic failed
 }
 
 func newTuningSelectModel() tuningSelectModel {
@@ -44,14 +45,17 @@ func (m tuningSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 			readings, stop, err := audio.Listen()
 			if err != nil {
+				m.err = err
 				return m, nil
 			}
 
+			// mainModel starts at zero size, so ask for the current one rather
+			// than waiting for the next resize.
 			return mainModel{
 				selectedTuning: item,
 				readings:       readings,
 				stopAudio:      stop,
-			}, waitFor(readings)
+			}, tea.Batch(waitFor(readings), tea.WindowSize())
 
 		}
 	}
@@ -63,21 +67,12 @@ func (m tuningSelectModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m tuningSelectModel) View() string {
+	if m.err != nil {
+		return m.tuningList.View() + "\n" + errStyle.Render("couldn't open the microphone: "+m.err.Error())
+	}
 	return m.tuningList.View()
 }
 
 func RunSelectModel() (tea.Model, error) {
-
-	items := make([]list.Item, len(note.Tunings))
-
-	for i, tuning := range note.Tunings {
-		items[i] = tuningItem{
-			tuning: tuning,
-		}
-	}
-
-	tuningList := list.New(items, list.NewDefaultDelegate(), 40, 20)
-
-	m, err := tea.NewProgram(tuningSelectModel{tuningList: tuningList}, tea.WithAltScreen()).Run()
-	return m, err
+	return tea.NewProgram(newTuningSelectModel(), tea.WithAltScreen()).Run()
 }

@@ -1,5 +1,5 @@
-
 package tui
+
 import (
 	"fmt"
 	"math"
@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	inTuneCents = 5.0 // within this, the note counts as in tune
+	inTuneCents = 30.0 // within this, the note counts as in tune
 	meterRange  = 50.0
 	holdSilent  = 12 // keep the last note on screen for ~1s of silence
 
@@ -27,6 +27,8 @@ var (
 
 	faint = lipgloss.NewStyle().Foreground(faintC)
 	plain = lipgloss.NewStyle().Foreground(plainC)
+
+	errStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("203")).Padding(0, 2)
 
 	panel = lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
@@ -66,12 +68,13 @@ func (m mainModel) Init() tea.Cmd {
 	return nil
 }
 
-// / waitFor blocks in its own goroutine until the detector produces a Reading.
+// waitFor blocks in its own goroutine until the detector produces a Reading.
+// The channel only closes once stopAudio has run, so there's nothing to report.
 func waitFor(readings <-chan audio.Reading) tea.Cmd {
 	return func() tea.Msg {
 		r, ok := <-readings
 		if !ok {
-			return tea.QuitMsg{}
+			return nil
 		}
 		return readingMsg(r)
 	}
@@ -90,10 +93,12 @@ func (m mainModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		case "esc":
-			selectModel, err := RunSelectModel()
-			if err == nil {
-				return selectModel, nil
+			// Release the device before going back, or reopening it can fail
+			// with "device busy" on exclusive devices.
+			if m.stopAudio != nil {
+				m.stopAudio()
 			}
+			return newTuningSelectModel(), nil
 		}
 
 	case readingMsg:
@@ -204,7 +209,7 @@ func (m mainModel) body(inner int, tight bool) string {
 
 	return join(
 		boxed(text.Render(name), box),
-		[]string{center.Render(text.Render(fmt.Sprintf("%+.1f cents", r.Cents)))},
+		[]string{center.Render(text.Render(fmt.Sprintf("%+.1f", r.Cents)))},
 		[]string{center.Render(faint.Render("♭ ") + text.Render(meter(r.Cents, inner-8)) + faint.Render(" ♯"))},
 		[]string{center.Render(stringRow(r, text, inner, m.selectedTuning))},
 		[]string{center.Render(info)},
